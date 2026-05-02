@@ -2,88 +2,107 @@
 
 An active listener that feeds insightful comments and questions in relation to the ongoing conversation in real time.
 
-A mobile app that listens to a live conversation, transcribes it, and uses Claude to surface short, glanceable prompts the user could say or ask in the next ten seconds.
+A web app you open on your phone (or laptop) that listens to a live conversation, transcribes it, and uses Claude to surface short, glanceable prompts you could say or ask in the next ten seconds.
 
 ## Status
 
-This is a personal-tool, iOS-first scaffold. End-to-end signal:
+Two implementations live in this repo:
+
+- **`web/`** — **Active.** Vite + React single-page app. Hosted on Cloudflare Pages, free for personal use. Works on iPhone / Android / desktop browsers. **This is the path to use.**
+- **`app/` + `modules/`** — Archived iOS-native scaffold (Expo + custom AVAudioEngine module). Kept for reference; not actively developed.
+
+Both share the same `workers/` backend.
+
+## Architecture
 
 ```
-iPhone mic → custom Expo PCM module (16 kHz / mono / linear16)
-           → Deepgram Nova-3 streaming (cloud) OR Apple SFSpeechRecognizer (local)
-           → Cloudflare Worker + Durable Object (rolling transcript, debounced Claude calls,
-                                                 prompt caching, SSE fan-out)
-           → Claude Sonnet 4.6 (structured suggestions: question | comment | fact)
-           → SSE → Card stack on the phone (swipe-right "used", swipe-left dismiss)
-```
+Browser (web/)
+  ├── getUserMedia → AudioWorklet → 16 kHz Int16 PCM
+  ├── WebSocket → Deepgram Nova-3 streaming  (interim + final + diarization)
+  └── EventSource → Cloudflare Worker SSE
 
-## Layout
+Cloudflare Worker (workers/)
+  ├── /v1/stt-token       → mints a short-lived Deepgram token
+  ├── /v1/session/input   → POSTs final transcript segments into the Durable Object
+  ├── /v1/session/stream  → SSE stream of suggestion events
+  └── /v1/session/feedback → records "used" / "dismissed"
 
-```
-app/                 Expo Router screens (listening, consent, settings)
-src/
-  audio/             Recorder + permissions + LocalSTT bridge
-  stt/               DeepgramClient, transcript buffer
-  suggestions/       SSE consumer hook, Worker client, types
-  components/        Card stack, suggestion card, live transcript, recording indicator
-  state/             Zustand session store
-  privacy/           Transcript retention manager
-  theme/             Design tokens
-modules/
-  expo-pcm-audio/    Custom Expo native module: AVAudioEngine → 16 kHz PCM frames
-workers/
-  src/               Cloudflare Worker: STT token route, SessionDO, Claude prompt builder
+Durable Object (one per session)
+  ├── Rolling transcript (200 segments / 5 min retention)
+  ├── Debounced Claude calls (every 6 s of new text or 2 s silence; max 1 / 4 s)
+  └── Claude Sonnet 4.6 with prompt caching:
+        [cached: system + few-shot] + [cached: stable transcript prefix] + [fresh: tail + recent suggestions]
 ```
 
 ## Setup
 
-Prereqs: Node 20+, Xcode (for iOS builds), an Anthropic API key, a Deepgram API key, Wrangler.
+You need three accounts and a Cloudflare API token. None require credit cards to start.
 
-### App
+1. **Anthropic** (`console.anthropic.com`) — copy your API key.
+2. **Deepgram** (`deepgram.com`) — sign up, copy your API key. $200 free credit.
+3. **Cloudflare** (`cloudflare.com`) — free account; install Wrangler with `npm i -g wrangler` and run `wrangler login`.
 
-```bash
-npm install
-npx expo prebuild --platform ios
-npx expo run:ios   # on a real device — Expo Go can't load the custom PCM module
-```
-
-Set the worker base URL before building:
-
-```bash
-export EXPO_PUBLIC_WORKER_URL="https://commentator-worker.<your-subdomain>.workers.dev"
-```
-
-### Worker
+### 1. Deploy the Worker
 
 ```bash
 cd workers
 npm install
 wrangler secret put DEEPGRAM_API_KEY
 wrangler secret put ANTHROPIC_API_KEY
+wrangler secret put SHARED_PASSWORD     # any password you'll use to log in to the web app
 wrangler deploy
 ```
 
-Local dev: `npm run worker:dev` (from repo root) starts wrangler on `:8787`. The default `EXPO_PUBLIC_WORKER_URL` falls back to that when unset.
+Wrangler will print your Worker URL (something like `https://commentator-worker.<you>.workers.dev`). Copy it.
 
-## Verification milestones
+Edit `workers/wrangler.toml` and add your eventual web app URL to `ALLOWED_ORIGINS`:
+```toml
+[vars]
+ALLOWED_ORIGINS = "https://commentator.pages.dev,http://localhost:5173"
+```
+Then re-deploy: `wrangler deploy`.
 
-1. **Audio capture** — `npx expo run:ios`, tap record, console logs ~10 PCM frames/sec with non-zero RMS.
-2. **STT** — Deepgram captions appear within ~1 s of speaking; flip Settings → captions still appear via on-device speech.
-3. **Claude** — `wrangler tail` shows calls firing on speech triggers; `cache_read_input_tokens` climbs after the first call.
-4. **Card UX** — Hold the phone at conversation distance; cards age out after 25 s, swipe right marks "used", swipe left dismisses.
-5. **Privacy** — Consent flow blocks recording until accepted; Local Mode + airplane mode = transcript still works, suggestions correctly disabled.
+### 2. Run the web app locally
+
+```bash
+cd web
+npm install
+cp .env.example .env.local
+# Edit .env.local: set VITE_WORKER_URL to your Worker URL.
+npm run dev
+```
+
+Open `http://localhost:5173`. Enter the password you set as `SHARED_PASSWORD`. Accept consent. Tap **Start listening**.
+
+### 3. Deploy the web app
+
+Easiest: Cloudflare Pages.
+```bash
+cd web
+npm run build
+npx wrangler pages deploy dist --project-name=commentator
+```
+On the first run, Wrangler will create the Pages project and give you a URL like `https://commentator.pages.dev`. In the Pages dashboard set `VITE_WORKER_URL` as a build-time environment variable, then redeploy.
 
 ## Privacy posture
 
-- Cloud is the default for transcription quality. Audio bytes go directly from the phone to Deepgram (the Worker mints a short-lived token; audio never sits on our backend).
-- Local Mode swaps to Apple's on-device recognizer and disables Claude entirely.
-- Transcripts default to memory-only. Disk retention is opt-in in Settings.
-- Consent must be re-acknowledged on first launch.
+- Audio bytes go directly from the browser to Deepgram. Our Worker only sees the resulting text.
+- The Worker forwards transcripts to Anthropic to generate suggestions.
+- Transcripts live in memory only — wiped when the session stops.
+- The shared password gates access; rotate it by re-running `wrangler secret put SHARED_PASSWORD`.
+
+## What works on which device
+
+| Device | Works? | Notes |
+| --- | --- | --- |
+| iPhone Safari | ✅ | Best mic quality; keep the screen on or it pauses. Add to Home Screen for app-like UX. |
+| Android Chrome | ✅ | Same as above. |
+| Mac/Windows/Linux Chrome / Edge / Safari | ✅ | Good for video-call use cases. |
+| Older iOS Safari (< 16) | ⚠️ | AudioWorklet support is patchy; upgrade if possible. |
 
 ## What's not built yet
 
-- Android (deferred)
-- Multi-user accounts, billing
-- SFSpeechRecognizer native bridge (JS surface stubbed in `src/audio/LocalSTT.ts`)
-- Persistent transcript browser
 - Voice output (suggestions read into an earpiece)
+- Transcript export / history browser
+- Multi-user accounts (the shared password is intentionally simple)
+- A real PWA manifest + offline fallback

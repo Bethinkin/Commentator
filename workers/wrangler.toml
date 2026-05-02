@@ -3,9 +3,17 @@ main = "src/index.ts"
 compatibility_date = "2025-01-15"
 compatibility_flags = ["nodejs_compat"]
 
-# Set DEEPGRAM_API_KEY and ANTHROPIC_API_KEY via:
+# Set DEEPGRAM_API_KEY, ANTHROPIC_API_KEY, and SHARED_PASSWORD via:
 #   wrangler secret put DEEPGRAM_API_KEY
 #   wrangler secret put ANTHROPIC_API_KEY
+#   wrangler secret put SHARED_PASSWORD
+#
+# ALLOWED_ORIGINS is a plain (non-secret) variable — set in the [vars] block
+# below or in the dashboard. Comma-separated list of origins, e.g.
+#   "https://commentator.pages.dev,http://localhost:5173"
+
+[vars]
+ALLOWED_ORIGINS = "http://localhost:5173"
 
 [[durable_objects.bindings]]
 name = "SESSION"
