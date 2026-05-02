@@ -1,0 +1,19 @@
+name = "commentator-worker"
+main = "src/index.ts"
+compatibility_date = "2025-01-15"
+compatibility_flags = ["nodejs_compat"]
+
+# Set DEEPGRAM_API_KEY and ANTHROPIC_API_KEY via:
+#   wrangler secret put DEEPGRAM_API_KEY
+#   wrangler secret put ANTHROPIC_API_KEY
+
+[[durable_objects.bindings]]
+name = "SESSION"
+class_name = "SessionDO"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["SessionDO"]
+
+[observability]
+enabled = true
